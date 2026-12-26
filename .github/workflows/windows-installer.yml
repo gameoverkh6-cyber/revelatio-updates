@@ -1,0 +1,110 @@
+name: Build Windows installer
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-installer.yml'
+      - 'installer/**'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - name: Prepare source
+        shell: pwsh
+        run: python installer/build.py
+      - name: Bundle private Python runtime and desktop libraries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = python -c "import platform; print(platform.python_version())"
+          $runtime = Join-Path $PWD 'installer-output\runtime'
+          New-Item -ItemType Directory -Path $runtime -Force | Out-Null
+          $url = "https://www.python.org/ftp/python/$version/python-$version-embed-amd64.zip"
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP\python-embed.zip"
+          Expand-Archive "$env:RUNNER_TEMP\python-embed.zip" -DestinationPath $runtime -Force
+          $site = Join-Path $runtime 'Lib\site-packages'
+          python -m pip install --disable-pip-version-check --only-binary=:all: --target $site "PySide6-Essentials>=6.8,<7" "websockets>=13,<17"
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency installation failed' }
+          @('python313.zip','.','Lib\site-packages','..\app','import site') | Set-Content -Encoding ascii (Join-Path $runtime 'python313._pth')
+          & (Join-Path $runtime 'python.exe') -c "import sqlite3, ssl, PySide6.QtWidgets, websockets; print('Embedded runtime imports OK')"
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded runtime failed' }
+          $env:QT_QPA_PLATFORM='offscreen'
+          & (Join-Path $runtime 'python.exe') installer-output/app/bootstrap.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop UI smoke test failed' }
+      - name: Compile Windows launcher
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = (& $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1)
+          if (!$vs) { throw 'Visual Studio C++ compiler not found' }
+          $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+          Push-Location installer-output
+          '1 ICON "revelatio.ico"' | Set-Content -Encoding ascii launcher.rc
+          $build = '@call "' + $vcvars + '"' + "`r`n" + 'rc /nologo launcher.rc' + "`r`n" + 'if errorlevel 1 exit /b 1' + "`r`n" + 'cl /nologo /O2 /MT /DUNICODE /D_UNICODE ..\installer\launcher.c launcher.res /link /SUBSYSTEM:WINDOWS /OUT:Revelatio.exe user32.lib' + "`r`n"
+          $build | Set-Content -Encoding ascii compile.cmd
+          cmd /c compile.cmd
+          if ($LASTEXITCODE -ne 0) { throw 'Launcher compile failed' }
+          Pop-Location
+      - name: Make normal Windows installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup --yes --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
+          }
+          if (!(Test-Path $iscc)) { throw 'Inno Setup compiler not found' }
+          $version = (Get-Content installer-output/version.txt -Raw).Trim()
+          & $iscc "/DAppVersion=$version" installer/revelatio.iss
+          if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
+      - name: Test the installed EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dest = Join-Path $env:RUNNER_TEMP 'RevelatioInstallTest'
+          $setup = Start-Process -FilePath "$PWD\dist\Revelatio_Setup.exe" -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$dest`"") -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw 'Installer smoke test failed' }
+          $app = Start-Process -FilePath "$dest\Revelatio.exe" -ArgumentList '--self-test' -Wait -PassThru
+          if ($app.ExitCode -ne 0) { throw 'Installed launcher smoke test failed' }
+          Get-FileHash dist/Revelatio_Setup.exe -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Revelatio-Windows-Installer
+          path: dist/Revelatio_Setup.exe
+          if-no-files-found: error
+          retention-days: 30
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Revelatio-Windows-Installer
+          path: dist
+      - name: Publish downloadable installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(python -c 'import json; print(json.load(open("revelatio-release.json"))["version"])')"
+          tag="installer-v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite it."
+            exit 1
+          fi
+          sha256sum dist/Revelatio_Setup.exe > dist/Revelatio_Setup.sha256
+          gh release create "$tag" dist/Revelatio_Setup.exe dist/Revelatio_Setup.sha256 --target "$GITHUB_SHA" --title "Revelatio Windows Installer $version" --notes "Windows 10/11 64-bit installer with bundled Python and Qt runtime. No Python, VS Code or administrator access required. Includes in-app updates. Unsigned executable."
