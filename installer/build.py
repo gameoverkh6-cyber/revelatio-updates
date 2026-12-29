@@ -592,5 +592,5 @@ LOGO_ICO = (
     "2Gh993OhAfH+6mdXhcYnz8/xcvLkydbGEp+JMfy+cOFCPb/z+bF289t7ocSunzZ8DPP8o0eOhsZFPHPu3Ln/fP5NybnpbsVxvMGm"
     "f/5TyblHR0Zav5Q4bXpOmcf8WsbhJ6Mn6nhjJm+tmda15to5F0/S7hlpYlNPyjz1N8QUVNs="
 )
-(OUT/"revelatio.ico").write_bytes(zlib.decompress(base64.b64decode(LOGO_ICO)))
+(OUT/"blacksky.ico").write_bytes(zlib.decompress(base64.b64decode(LOGO_ICO)))
 print("Prepared release",version)

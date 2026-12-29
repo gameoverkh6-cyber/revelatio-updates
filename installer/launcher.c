@@ -14,13 +14,13 @@ int WINAPI wWinMain(HINSTANCE h,HINSTANCE prev,PWSTR args,int show){
     if(swprintf_s(cmd,32768,L"\"%ls\" \"%ls\"%ls",exe,script,test?L" --self-test":L"")<0)return 1;
     STARTUPINFOW si={0};si.cb=sizeof(si);PROCESS_INFORMATION pi={0};
     if(!CreateProcessW(exe,cmd,NULL,NULL,FALSE,CREATE_NO_WINDOW,NULL,root,&si,&pi)){
-        if(!test)MessageBoxW(NULL,L"Revelatio could not start. Please reinstall using the official installer.",L"Revelatio",MB_OK|MB_ICONERROR);
+        if(!test)MessageBoxW(NULL,L"Blacksky could not start. Please reinstall using the official installer.",L"Blacksky",MB_OK|MB_ICONERROR);
         return 1;
     }
     CloseHandle(pi.hThread);
     DWORD wait=WaitForSingleObject(pi.hProcess,test?INFINITE:3500),code=0;
     if(wait==WAIT_OBJECT_0)GetExitCodeProcess(pi.hProcess,&code);
     CloseHandle(pi.hProcess);
-    if(code && !test)MessageBoxW(NULL,L"Revelatio failed to open. Check the launch.log file in your local RevelatioDesktop folder.",L"Revelatio",MB_OK|MB_ICONERROR);
+    if(code && !test)MessageBoxW(NULL,L"Blacksky failed to open. Check the launch.log file in the local app data folder.",L"Blacksky",MB_OK|MB_ICONERROR);
     return (int)code;
 }
